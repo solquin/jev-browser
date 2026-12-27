@@ -18,9 +18,6 @@
     "forms",
     "scraping"
   ],
-  "documentationUrl": "https://github.com/Ying-Kai-Liao/jev-browser#readme",
-  "supportUrl": "https://github.com/Ying-Kai-Liao/jev-browser/issues",
-  "privacyPolicyUrl": "https://github.com/Ying-Kai-Liao/jev-browser/blob/main/PRIVACY.md",
   "userConfig": {
     "typesafe_api_key": {
       "type": "string",
