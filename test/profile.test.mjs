@@ -17,12 +17,19 @@ const launch = dir => JevBrowser.launch({ userDataDir: dir, use: USE });
 const SERVER = fileURLToPath(new URL("../bin/jev-browser-mcp.mjs", import.meta.url));
 const PAGE = "data:text/html,<p>hello</p>";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const profile = t => { const d = mkdtempSync(join(tmpdir(), "jev-profile-")); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const profile = () => mkdtempSync(join(tmpdir(), "jev-profile-"));
+// Register after browser cleanup. Windows keeps profile files locked until Chromium exits.
+const cleanup = (t, dir) => t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 
 // The MCP server over raw stdio, so the test decides when stdin ends and never sends a signal.
 function startServer(t, env) {
   const child = spawn(process.execPath, [SERVER], { env: { ...process.env, JEV_BROWSER_NO_INSTALL: "1", JEV_BROWSER: USE, ...env }, stdio: ["pipe", "pipe", "ignore"] });
-  t.after(async () => { if (child.exitCode === null && child.signalCode === null) { child.kill("SIGTERM"); await exited; } });
+  t.after(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill("SIGTERM"), 5000);
+    try { await exited; } finally { clearTimeout(timer); }
+  });
   const waiting = new Map();
   let buf = "", id = 0;
   child.stdout.on("data", d => {
@@ -50,9 +57,10 @@ function startServer(t, env) {
 }
 
 test("launch: a profile another browser holds fails at once with an error naming it", async t => {
-  const dir = profile(t);
+  const dir = profile();
   const first = await launch(dir);
   t.after(() => first.close());
+  cleanup(t, dir);
   const t0 = Date.now();
   await assert.rejects(launch(dir), e => {
     assert.equal(e.code, "PROFILE_IN_USE");
@@ -64,8 +72,9 @@ test("launch: a profile another browser holds fails at once with an error naming
 });
 
 test("mcp: the server closes an idle browser, and the next call opens it again", async t => {
-  const dir = profile(t);
+  const dir = profile();
   const s = startServer(t, { JEV_BROWSER_PROFILE: dir, JEV_BROWSER_IDLE_MINUTES: "0.05" });   // 3 s
+  cleanup(t, dir);
   await s.init();
   await s.call("browser_open", { url: PAGE });
   await assert.rejects(launch(dir), { code: "PROFILE_IN_USE" });
@@ -77,8 +86,9 @@ test("mcp: the server closes an idle browser, and the next call opens it again",
 });
 
 test("mcp: the server closes its browser and exits when the client goes away", async t => {
-  const dir = profile(t);
+  const dir = profile();
   const s = startServer(t, { JEV_BROWSER_PROFILE: dir });
+  cleanup(t, dir);
   await s.init();
   await s.call("browser_open", { url: PAGE });
   s.child.stdin.end();
