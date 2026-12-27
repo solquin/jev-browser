@@ -1,17 +1,11 @@
 import { jev } from "./jev.mjs";
+import { capTokens, publicText } from "./fetch-text.mjs";
 import {
   assemble, batchBlocks, batchQuestions, BATCH_BLOCKS, DROP_BELOW,
   MAX_BLOCK_CHARS, normalizeBlocks, pickBlocks,
 } from "./prune.mjs";
 
 const MAX_CALLS = 2;
-// One assemble() gap marker with counts and paragraph separators, even for a very long page.
-const GAP_CHARS = 56;
-
-function publicText(text) {
-  return text.replace(/(?:https?:\/\/|www\.)\S+/gi, "[link]")
-    .replace(/(?:bearer\s+|(?:token|secret|api[_-]?key|password)\s*[:=]\s*)[^\s&]+/gi, "[redacted]");
-}
 
 // Search the whole page locally first so a late match can reach even the first request.
 function rankLocally(blocks, question) {
@@ -27,19 +21,49 @@ function rankLocally(blocks, question) {
   return { ranked, scores };
 }
 
-export async function pruneFetch(content, goal, maxChars, ask = jev) {
-  if (content.length <= MAX_BLOCK_CHARS && content.length <= maxChars) {
-    return { text: content, truncated: false, pruning: { source: "short", calls: 0, scored: 0, kept: 1, dropped: 0 } };
+// If the marked-up text is too large, fit the highest scores first. Measure
+// the exact joined text in document order, including paragraph separators.
+async function fitRanked(kept, scores, question, maxChars, maxTokens) {
+  const best = [...kept].sort((a, b) => scores[b.i] - scores[a.i]);
+  let low = 0, high = best.length, output;
+  while (low < high) {
+    const n = Math.ceil((low + high) / 2);
+    const text = best.slice(0, n).sort((a, b) => a.i - b.i).map(b => b.text).join("\n\n");
+    const candidate = text.length <= maxChars && await capTokens(text, maxTokens);
+    if (candidate && candidate.text === text) {
+      low = n;
+      output = candidate;
+    } else high = n - 1;
+  }
+  if (output) return { output, count: low };
+
+  // Even the best block is too large. Start at its most relevant sentence.
+  const text = best[0].text;
+  const parts = text.split(/(?<=[.!?。！？])\s+|\n+/).map((text, i) => ({ text, i }));
+  const [focus] = rankLocally(parts, question).ranked;
+  output = await capTokens(text.slice(text.indexOf(focus.text)), maxTokens);
+  return { output, count: output.text ? 1 : 0 };
+}
+
+export async function pruneFetch(content, goal, maxChars, ask = jev, maxTokens) {
+  const short = content.length <= MAX_BLOCK_CHARS && content.length <= maxChars;
+  if (short) {
+    const output = await capTokens(content, maxTokens);
+    if (output.text === content)
+      return { ...output, truncated: false, pruning: { source: "short", calls: 0, scored: 0, kept: 1, dropped: 0 } };
   }
 
-  const maxBlock = Math.min(MAX_BLOCK_CHARS, maxChars - 2 * GAP_CHARS);
-  const blocks = normalizeBlocks(content.split(/\r?\n/).map(text => ({ text })), { maxBlock });
+  const maxBlock = Math.min(MAX_BLOCK_CHARS, maxChars);
+  const split = text => normalizeBlocks(text.split(/\r?\n/).map(text => ({ text })), { maxBlock });
+  const blocks = split(content);
   const question = publicText(goal);
   const { ranked, scores } = rankLocally(blocks, question);
-  const candidates = ranked.slice(0, MAX_CALLS * BATCH_BLOCKS);
+  const safe = short ? content : publicText(content, true);
+  const masked = safe === content ? blocks : split(safe);
+  const candidates = short ? [] : ranked.slice(0, MAX_CALLS * BATCH_BLOCKS).map(b => masked[b.i]);
   let calls = 0, scored = 0;
   for (const batch of batchBlocks(candidates).slice(0, MAX_CALLS)) {
-    const page = { blocks: batch.map(b => ({ i: b.i, text: publicText(b.text) })) };
+    const page = { blocks: batch };
     try {
       calls++;
       const { answers } = await ask({ question, page }, batchQuestions(batch), { retries: 0, timeout: 4500 });
@@ -56,13 +80,12 @@ export async function pruneFetch(content, goal, maxChars, ask = jev) {
   let { kept } = pickBlocks(blocks, scores, { budgetChars: maxChars });
   const source = scored && kept.length ? "jev" : "rules";
   if (!kept.length) kept = ranked.slice(0, 1);
-  let text = kept.length === blocks.length && content.length <= maxChars ? content : assemble(blocks, kept);
-  if (text.length > maxChars) {
-    // Rebudget only the selected blocks, allowing for one gap on either side of each run.
-    const budgetChars = maxChars - (kept.length + 1) * GAP_CHARS;
-    ({ kept } = pickBlocks(kept, scores, { budgetChars }));
-    text = assemble(blocks, kept);
-  }
-  const dropped = blocks.length - kept.length;
-  return { text, truncated: dropped > 0, pruning: { source, calls, scored, kept: kept.length, dropped } };
+  const text = kept.length === blocks.length && content.length <= maxChars ? content : assemble(blocks, kept);
+  let count = kept.length;
+  let output = text.length <= maxChars && await capTokens(text, maxTokens);
+  if (!output || output.text !== text)
+    ({ output, count } = await fitRanked(kept, scores, question, maxChars, maxTokens));
+  const dropped = blocks.length - count;
+  return { ...output, truncated: dropped > 0 || output.text !== content,
+    pruning: { source, calls, scored, kept: count, dropped } };
 }

@@ -2,9 +2,11 @@
 // "what was dropped" reporting. The Jev call is stubbed everywhere; no network, no key.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { encode } from "gpt-tokenizer/encoding/o200k_base";
 import { chromium } from "playwright";
 import { JevBrowser } from "../src/session.mjs";
 import { pruneFetch } from "../src/fetch-prune.mjs";
+import { chooseFetchEngine } from "../src/fetch-route.mjs";
 import { fetchBatch } from "../src/fetch-batch.mjs";
 import { createFetchMemory } from "../src/fetch-memory.mjs";
 import { normalizeBlocks, batchBlocks, batchQuestions, pickBlocks, assemble, readResult, formatRead, totalChars, MAX_BLOCK_CHARS, MAX_JEV_CALLS } from "../src/prune.mjs";
@@ -18,6 +20,40 @@ test("fetch: an unavailable ranker still finds a late goal match", async () => {
   assert.equal(result.pruning.calls, 1);
   assert.match(result.text, /five years/);
   assert.ok(result.truncated && result.text.length <= 700);
+});
+
+test("fetch: tiny token budgets preserve the best answer before markers or earlier passages", async () => {
+  const content = "A".repeat(MAX_BLOCK_CHARS) + "\n" + "B".repeat(MAX_BLOCK_CHARS) + "\nWarranty covers parts for five years.";
+  const ask = async () => ({ answers: { b0: { noul: 0.6 }, b1: { noul: 0 }, b2: { noul: 1 } } });
+  const result = await pruneFetch(content, "Warranty", 12000, ask, 4);
+  assert.match(result.text, /^Warranty covers/);
+  assert.equal(result.tokens, encode(result.text).length);
+  assert.ok(result.truncated && result.tokens <= 4);
+  assert.deepEqual(result.pruning, { source: "jev", calls: 1, scored: 3, kept: 1, dropped: 2 });
+
+  const short = await pruneFetch("Welcome to our store.\nWarranty covers parts.", "Warranty", 12000, ask, 4);
+  assert.match(short.text, /^Warranty covers/);
+  assert.equal(short.pruning.calls, 0);
+  assert.equal(short.tokens, encode(short.text).length);
+  assert.ok(short.truncated && short.tokens <= 4);
+});
+
+test("fetch: routing and ranking redact before hard cuts and preserve the original result", async () => {
+  const content = "https://example.com/" + "linktail".repeat(220) + " token=" + "valuetail".repeat(250);
+  const sent = [];
+  const ask = async ({ page }) => {
+    sent.push(page);
+    return { answers: page.blocks ? Object.fromEntries(page.blocks.map(b => ["b" + b.i, { noul: 1 }])) :
+      { route: { choice: "blood" } } };
+  };
+  const route = await chooseFetchEngine({ url: "https://example.com/", content }, "details", ask);
+  const result = await pruneFetch(content, "details", 12000, ask);
+  assert.equal(route.source, "jev");
+  assert.equal(result.pruning.source, "jev");
+  assert.equal(sent.length, 2);
+  assert.doesNotMatch(JSON.stringify(sent), /linktail|valuetail/);
+  assert.equal(result.text, content);
+  assert.equal(result.truncated, false);
 });
 
 test("fetch: memory needs two improvements and expires without extending on reads", () => {

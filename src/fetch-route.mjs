@@ -1,4 +1,5 @@
 import { jev } from "./jev.mjs";
+import { publicText } from "./fetch-text.mjs";
 
 const questions = {
   route: {
@@ -11,21 +12,17 @@ const questions = {
   },
 };
 
-function clean(text) {
-  return text.replace(/https?:\/\/\S+/gi, "[link]")
-    .replace(/\b(?:bearer\s+|(?:token|secret|api[_-]?key|password)\s*[:=]\s*)[^\s&]+/gi, "[redacted]");
-}
-
-export async function chooseFetchEngine({ url, title, content }, goal) {
+export async function chooseFetchEngine({ url, title, content }, goal, ask = jev) {
   const start = Date.now();
-  const mid = Math.floor(content.length / 2);
-  const samples = content.length <= 1800 ? [content] :
-    [content.slice(0, 700), content.slice(mid - 200, mid + 300), content.slice(-600)];
-  const page = { host: new URL(url).hostname, title: clean((title || "").slice(0, 160)),
-    chars: content.length, samples: samples.map(clean) };
+  const safe = publicText(content);
+  const mid = Math.floor(safe.length / 2);
+  const samples = safe.length <= 1800 ? [safe] :
+    [safe.slice(0, 700), safe.slice(mid - 200, mid + 300), safe.slice(-600)];
+  const page = { host: new URL(url).hostname, title: publicText(title || "").slice(0, 160),
+    chars: content.length, samples };
   try {
-    const state = goal ? { page, goal: clean(goal) } : { page };
-    const { answers } = await jev(state, questions, { retries: 0, timeout: 3500 });
+    const state = goal ? { page, goal: publicText(goal) } : { page };
+    const { answers } = await ask(state, questions, { retries: 0, timeout: 3500 });
     const engine = answers?.route?.choice;
     if (engine === "blood" || engine === "chromium")
       return { source: "jev", engine, ms: Date.now() - start };

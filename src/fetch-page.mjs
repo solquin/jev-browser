@@ -10,6 +10,7 @@ import { browserOptions } from "./session.mjs";
 import { chooseFetchEngine } from "./fetch-route.mjs";
 import { createFetchMemory } from "./fetch-memory.mjs";
 import { pruneFetch } from "./fetch-prune.mjs";
+import { capTokens } from "./fetch-text.mjs";
 
 const run = promisify(execFile);
 const binary = process.env.JEV_BLOOD_BIN || "blood-browser";
@@ -194,22 +195,6 @@ async function load(target, proxy, engine, goal, remember) {
   }
 }
 
-async function capTokens(text, limit) {
-  const { encode, decode } = await import("gpt-tokenizer/encoding/o200k_base");
-  const options = { disallowedSpecial: new Set() };
-  const ids = encode(text, options);
-  if (ids.length <= limit) return { text, tokens: ids.length };
-  // A token boundary may bisect a UTF-8 character.
-  for (let n = limit; n > 0; n--) {
-    const prefix = decode(ids.slice(0, n));
-    if (text.startsWith(prefix)) {
-      const tokens = encode(prefix, options).length;
-      if (tokens <= limit) return { text: prefix, tokens };
-    }
-  }
-  return { text: "", tokens: 0 };
-}
-
 export async function fetchPage({ url, engine = "auto", max_chars = 12000, max_tokens, goal, remember = true }) {
   const start = Date.now();
   const target = publicUrl(url);
@@ -217,13 +202,8 @@ export async function fetchPage({ url, engine = "auto", max_chars = 12000, max_t
   await address(target.hostname);
   const { result, ...route } = await withProxy(address, proxy => load(target, proxy, engine, goal, remember));
   const { content, ...meta } = result;
-  const output = goal ? await pruneFetch(content, goal, max_chars) :
-    { text: content.slice(0, max_chars), truncated: content.length > max_chars };
-  output.text = output.text.replace(/[\uD800-\uDBFF]$/, "");
-  if (max_tokens) {
-    const capped = await capTokens(output.text, max_tokens);
-    output.truncated ||= capped.text.length < output.text.length;
-    Object.assign(output, capped);
-  }
+  const output = goal ? await pruneFetch(content, goal, max_chars, undefined, max_tokens) :
+    await capTokens(content.slice(0, max_chars), max_tokens);
+  if (!goal) output.truncated = output.text.length < content.length;
   return { ...meta, ...route, ms: Date.now() - start, chars: content.length, ...output };
 }
