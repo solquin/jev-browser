@@ -8,6 +8,8 @@ import ipaddr from "ipaddr.js";
 import { chromium } from "playwright";
 import { browserOptions } from "./session.mjs";
 import { chooseFetchEngine } from "./fetch-route.mjs";
+import { createFetchMemory } from "./fetch-memory.mjs";
+import { pruneFetch } from "./fetch-prune.mjs";
 
 const run = promisify(execFile);
 const binary = process.env.JEV_BLOOD_BIN || "blood-browser";
@@ -132,39 +134,96 @@ function failure(e) {
   return e.message.match(/net::[A-Z_]+/)?.[0] || "load failed";
 }
 
-export async function fetchPage({ url, engine = "auto", max_chars = 12000 }) {
+const memory = createFetchMemory();
+export const clearFetchMemory = () => memory.clear();
+const terminal = e => [401, 403, 404, 410, 429, 451].includes(e.status) || e.message === "Access challenge";
+
+// Only learn from comparable, successful renders on this host. A timeout is not
+// evidence that the site needs JavaScript.
+async function load(target, proxy, engine, goal, remember) {
+  const host = target.hostname.replace(/\.+$/, "");
+  const readBlood = async () => check(await blood(target.href, proxy));
+  const readChrome = async () => check(await chrome(target.href, proxy));
+  if (engine !== "auto") {
+    try { return { result: await (engine === "blood" ? readBlood() : readChrome()) }; }
+    catch (e) { throw new Error((engine === "blood" ? "Blood: " : "Chromium: ") + failure(e)); }
+  }
+  if (remember && memory.preferred(host)) {
+    const decision = { source: "memory", engine: "chromium" };
+    try { return { result: await readChrome(), decision }; }
+    catch (e) {
+      memory.forget(host);
+      const warning = "Chromium: " + failure(e);
+      if (terminal(e)) throw new Error(warning);
+      try { return { result: await readBlood(), decision, warning, fallback: warning }; }
+      catch (err) { throw new Error(warning + ", Blood: " + failure(err)); }
+    }
+  }
+
+  let initial, decision, fallback;
+  try { initial = await readBlood(); }
+  catch (e) {
+    if (remember) memory.forget(host);
+    fallback = "Blood: " + failure(e);
+    if (terminal(e)) throw new Error(fallback);
+    decision = { source: "rules", engine: "chromium", reason: fallback };
+  }
+  if (initial) {
+    decision = await chooseFetchEngine(initial, goal);
+    if (decision.engine === "blood") {
+      if (remember) memory.forget(host);
+      return { result: initial, decision };
+    }
+    fallback = decision.source === "jev" ? "Jev selected Chromium" : "Short or script-dependent page";
+  }
+  try {
+    const result = await readChrome();
+    if (remember && initial) {
+      const improved = decision.source === "jev" &&
+        new URL(initial.url).hostname === target.hostname && result.url === initial.url &&
+        result.content.length >= initial.content.length + Math.max(100, initial.content.length * 0.1);
+      memory.record(host, { choice: decision.engine, improved });
+    }
+    return { result, decision, fallback };
+  } catch (e) {
+    if (remember) memory.forget(host);
+    const warning = "Chromium: " + failure(e);
+    if (!initial || /(?:enable|requires?) javascript/i.test(initial.content.slice(0, 800)))
+      throw new Error(fallback + ", " + warning);
+    return { result: initial, decision, fallback, warning };
+  }
+}
+
+async function capTokens(text, limit) {
+  const { encode, decode } = await import("gpt-tokenizer/encoding/o200k_base");
+  const options = { disallowedSpecial: new Set() };
+  const ids = encode(text, options);
+  if (ids.length <= limit) return { text, tokens: ids.length };
+  // A token boundary may bisect a UTF-8 character.
+  for (let n = limit; n > 0; n--) {
+    const prefix = decode(ids.slice(0, n));
+    if (text.startsWith(prefix)) {
+      const tokens = encode(prefix, options).length;
+      if (tokens <= limit) return { text: prefix, tokens };
+    }
+  }
+  return { text: "", tokens: 0 };
+}
+
+export async function fetchPage({ url, engine = "auto", max_chars = 12000, max_tokens, goal, remember = true }) {
   const start = Date.now();
   const target = publicUrl(url);
   const address = resolver();
   await address(target.hostname);
-  return withProxy(address, async proxy => {
-    let result, decision, fallback, warning;
-    if (engine !== "chromium") {
-      try {
-        result = check(await blood(target.href, proxy));
-      } catch (e) {
-        fallback = "Blood: " + failure(e);
-        if (engine === "blood" || [401, 403, 404, 410, 429, 451].includes(e.status) ||
-            e.message === "Access challenge") throw new Error(fallback);
-        decision = { source: "rules", engine: "chromium", reason: fallback };
-      }
-      if (result && engine === "auto") {
-        decision = await chooseFetchEngine(result);
-        if (decision.engine === "chromium") {
-          fallback = decision.source === "jev" ? "Jev selected Chromium" : "Short or script-dependent page";
-          if (/(?:enable|requires?) javascript/i.test(result.content.slice(0, 800))) result = undefined;
-        }
-      }
-    }
-    if (!result || fallback) {
-      try { result = check(await chrome(target.href, proxy)); }
-      catch (e) {
-        warning = "Chromium: " + failure(e);
-        if (!result) throw new Error([fallback, warning].filter(Boolean).join(", "));
-      }
-    }
-    const { content, ...meta } = result;
-    return { ...meta, decision, fallback, warning, ms: Date.now() - start, chars: content.length,
-      truncated: content.length > max_chars, text: content.slice(0, max_chars) };
-  });
+  const { result, ...route } = await withProxy(address, proxy => load(target, proxy, engine, goal, remember));
+  const { content, ...meta } = result;
+  const output = goal ? await pruneFetch(content, goal, max_chars) :
+    { text: content.slice(0, max_chars), truncated: content.length > max_chars };
+  output.text = output.text.replace(/[\uD800-\uDBFF]$/, "");
+  if (max_tokens) {
+    const capped = await capTokens(output.text, max_tokens);
+    output.truncated ||= capped.text.length < output.text.length;
+    Object.assign(output, capped);
+  }
+  return { ...meta, ...route, ms: Date.now() - start, chars: content.length, ...output };
 }

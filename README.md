@@ -127,7 +127,7 @@ From a source checkout the server reads `TYPESAFE_API_KEY` (or `OPENROUTER_API_K
 
 | tool | purpose |
 |---|---|
-| `browser_fetch(url, engine?, max_chars?)` | read a public HTTPS page in isolation and leave the interactive tab unchanged |
+| `browser_fetch` | read a public HTTPS URL or [batch of URLs](#fetch-a-public-page) in isolation, optionally selecting passages by goal |
 | `browser_open(url, viewport?)` | navigate and wait for the page to settle; `viewport: "390x844"` resizes the window (e.g. to check a phone layout) and the size sticks for later calls |
 | `browser_do(goal, values?, max_actions?, allow_irreversible?, explain?)` | work toward one outcome; returns a status |
 | `browser_check(question)` | yes/no about the page → `p_yes` |
@@ -151,14 +151,47 @@ Run `npm run setup` for Chromium or configure `JEV_BROWSER` as described below.
 { "url": "https://example.com/", "engine": "auto", "max_chars": 12000 }
 ```
 
-In `auto` mode, Blood first reads the page without JavaScript. Jev sees the host, a short
-title, the text length and samples from up to 1,800 characters. It decides whether to keep
-that text or load the page in an isolated Chromium session. Local rules take over if Jev is
-unavailable or takes more than 3.5 seconds. If Blood is missing, auto uses Chromium.
+To find relevant passages across several pages, supply `urls` instead of `url`.
 
-Set `engine` to `blood` or `chromium` to bypass the model. The returned `engine` identifies
-the browser that supplied the text. In auto mode, `decision` records the selection and its
-source. Check `warning` for a failed retry and `truncated` for the text limit.
+```json
+{
+  "urls": [
+    "https://bloodbrowser.context.dev/docs/playwright",
+    "https://bloodbrowser.context.dev/docs/about/limitations"
+  ],
+  "goal": "What JavaScript and automation limitations should I expect?",
+  "max_chars": 6000,
+  "max_tokens": 900
+}
+```
+
+**Batch reading.** Supply 1 to 8 URLs. A batch uses two workers at most, with one active
+request per input hostname. Identical URL strings share a fetch. The response includes
+`succeeded`, `failed`, elapsed `ms` and `results` in input order. A failed slot contains
+`error` and other pages can still succeed. Using `url` keeps the single-page response.
+
+**Engine choice.** In `auto`, Blood normally reads the page without JavaScript first.
+Jev sees the host, a short title, the text length, the optional goal and samples from up
+to 1,800 characters. It decides whether to keep that text or render in isolated Chromium.
+Local rules take over if the routing request fails or exceeds 3.5 seconds.
+If Blood is missing, auto uses Chromium. Check `engine` for the actual source of the text,
+`decision.source` for the selection method and `warning` for a failed retry.
+
+**Site memory.** After Jev selects Chromium twice in a row and both renders add at least
+100 characters and 10% more text at the same address, auto starts directly in Chromium on
+that host. This length comparison is a heuristic. Preferences expire after 30 minutes.
+Use `remember: false` to bypass learning for a request or `browser_close` to reset memory.
+
+**Passage selection.** An optional public `goal` enables Jev ranking for up to two batches
+of text blocks per page, including with a pinned engine. Very short pages that fit the
+character budget skip ranking. A local keyword ranking covers unscored blocks.
+Check `pruning` for source and block counts. For zero Jev requests, set `engine` to
+`blood` or `chromium` and omit `goal`.
+
+**Text budgets.** `max_chars` defaults to 12,000 per page, with a combined maximum of
+200,000 across all requested slots. Optional `max_tokens` adds a per-page text cap using
+o200k_base and returns `tokens`. It excludes metadata and model inputs. `truncated`
+indicates that passages or text were omitted.
 
 Use only public HTTPS URLs on port 443 with public IPv4 addresses. Keep credentials, private
 pages and signed URLs out of this tool. It does not share the interactive browser profile.

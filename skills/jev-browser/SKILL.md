@@ -13,9 +13,11 @@ come from you, and the sequence of steps is yours.
 ## Read a public URL
 
 When available, use `browser_fetch(url)` to read a public HTTPS page without changing the
-interactive tab. Auto sends short text samples and metadata to Jev to choose between Blood
-and Chromium. Set `engine` to `blood` or `chromium` to skip the model. Check `warning` and
-`truncated` before relying on the result. Never pass private or signed URLs.
+interactive tab. For up to eight pages use `urls` instead of `url`. Check each result for
+errors. Auto lets Jev choose from public text samples and remembers useful Chromium renders.
+Pass a public `goal` to send text blocks to Jev for ranking. Use `max_tokens` to limit the
+text of each result. To skip Jev, set `engine` to `blood` or `chromium` and omit `goal`.
+Check `warning` and `truncated` before relying on results. Never pass private or signed URLs.
 
 ## The loop
 

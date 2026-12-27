@@ -4,9 +4,49 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { JevBrowser } from "../src/session.mjs";
+import { pruneFetch } from "../src/fetch-prune.mjs";
+import { fetchBatch } from "../src/fetch-batch.mjs";
+import { createFetchMemory } from "../src/fetch-memory.mjs";
 import { normalizeBlocks, batchBlocks, batchQuestions, pickBlocks, assemble, readResult, formatRead, totalChars, MAX_BLOCK_CHARS, MAX_JEV_CALLS } from "../src/prune.mjs";
 
 const sentences = (n, word) => Array.from({ length: n }, (_, k) => `${word} sentence ${k} padding padding padding.`).join(" ");
+
+test("fetch: an unavailable ranker still finds a late goal match", async () => {
+  const content = "General introduction. ".repeat(6000) + "\nWarranty covers parts for five years.";
+  const result = await pruneFetch(content, "Warranty", 700, async () => { throw new Error("offline"); });
+  assert.equal(result.pruning.source, "rules");
+  assert.equal(result.pruning.calls, 1);
+  assert.match(result.text, /five years/);
+  assert.ok(result.truncated && result.text.length <= 700);
+});
+
+test("fetch: memory needs two improvements and expires without extending on reads", () => {
+  const memory = createFetchMemory();
+  const evidence = { choice: "chromium", improved: true };
+  const host = "example.com";
+  memory.record(host, evidence, 0);
+  assert.equal(memory.preferred(host, 1), undefined);
+  memory.record(host, evidence, 2);
+  assert.equal(memory.preferred(host, 3000), "chromium");
+  assert.equal(memory.preferred(host, 2 + 30 * 60 * 1000), undefined);
+});
+
+test("fetch: duplicate slots share work and failures stay in order", async () => {
+  const url = "https://example.com/";
+  let calls = 0;
+  const r = await fetchBatch({ urls: [url, "https://example.org/", url], max_tokens: 80 }, async args => {
+    calls++;
+    if (args.url !== url) throw new Error("private error details");
+    return { text: "ok", tokens: args.max_tokens };
+  });
+  assert.equal(calls, 2);
+  assert.equal(r.succeeded, 2);
+  assert.equal(r.failed, 1);
+  assert.deepEqual(r.results[0], { text: "ok", tokens: 80 });
+  assert.deepEqual(r.results[2], r.results[0]);
+  assert.ok(r.results[1].error);
+  assert.doesNotMatch(JSON.stringify(r), /private error details/);
+});
 
 test("splitting: an oversized block is cut at sentence boundaries, never mid-sentence", () => {
   const text = sentences(120, "alpha");

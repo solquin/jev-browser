@@ -18,7 +18,10 @@ passes them to TypeSafe. A request can contain:
   `browser_read`, it also contains blocks of the page's full text.
   In `browser_fetch` auto mode, Jev receives the public hostname, a shortened title, the text
   length and samples from up to 1,800 characters of static page text. It chooses whether to
-  load the page in Chromium. Explicit `blood` and `chromium` modes skip this model request.
+  load the page in Chromium. Explicit `blood` and `chromium` modes skip this routing request.
+  A `goal` can be included in the routing request and enables separate ranking requests
+  containing the goal and blocks of page text, even with a manually selected engine.
+  For batch reads this applies to each distinct input URL. Use only public pages and goals.
 - **Your instructions:** the `goal` of a step, the recent actions taken toward it, and the
   questions you ask with `browser_check` and `browser_choose`.
 - **The `values` you pass** for it to type or select, except:
@@ -38,6 +41,10 @@ The browser also loads the websites you or your AI client direct it to, as any b
 
 ## What stays on your machine
 
+- **Engine preferences.** The server keeps up to 128 hostnames with routing evidence
+  and expiry times in memory for up to 30 minutes. This store contains no page text,
+  URL paths, queries or goals. Use `remember: false` to bypass it or `browser_close` to clear it.
+- **Token counting.** The optional `max_tokens` limit uses a local tokenizer.
 - **Screenshots and snapshots.** They are returned only to your MCP client, such as Claude Code.
   What that client does with them is governed by its own policy.
 - **Your API key.** As a Claude Code plugin, the key is kept in Claude Code's secure credential
