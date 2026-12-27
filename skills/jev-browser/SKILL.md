@@ -1,6 +1,6 @@
 ---
 name: jev-browser
-description: How to drive a web browser with the jev-browser tools (browser_open, browser_do, browser_check, browser_read, browser_snapshot, browser_act). Use when the user asks to do something on a website, such as filling a form, logging in, clicking through a flow, checking a page, or reading a long web page, and the jev-browser tools are available.
+description: How to drive a web browser with the jev-browser tools (browser_fetch, browser_open, browser_do, browser_check, browser_read, browser_snapshot, browser_act). Use when the user asks to do something on a website or read a public web page and the jev-browser tools are available.
 ---
 
 # Driving the browser with jev-browser
@@ -9,6 +9,13 @@ You plan; Jev decides. `browser_do` takes ONE outcome, and a fast decision model
 each element, action and value on its own. Jev answers only yes/no, pick-one and rating
 questions. It cannot write text or plan more than one step, so every string it types has to
 come from you, and the sequence of steps is yours.
+
+## Read a public URL
+
+When available, use `browser_fetch(url)` to read a public HTTPS page without changing the
+interactive tab. Auto sends short text samples and metadata to Jev to choose between Blood
+and Chromium. Set `engine` to `blood` or `chromium` to skip the model. Check `warning` and
+`truncated` before relying on the result. Never pass private or signed URLs.
 
 ## The loop
 

@@ -16,6 +16,9 @@ passes them to TypeSafe. A request can contain:
 - **Page content** of the page the browser is on: URL, title, visible text, and the interactive
   elements (their labels, text, placeholders, names, link targets and current values). For
   `browser_read`, it also contains blocks of the page's full text.
+  In `browser_fetch` auto mode, Jev receives the public hostname, a shortened title, the text
+  length and samples from up to 1,800 characters of static page text. It chooses whether to
+  load the page in Chromium. Explicit `blood` and `chromium` modes skip this model request.
 - **Your instructions:** the `goal` of a step, the recent actions taken toward it, and the
   questions you ask with `browser_check` and `browser_choose`.
 - **The `values` you pass** for it to type or select, except:

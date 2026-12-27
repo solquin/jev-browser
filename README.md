@@ -1,5 +1,13 @@
 # jev-browser
 
+This fork adds [`browser_fetch`](#fetch-a-public-page) on the `feature/blood-fetch` branch.
+Run the MCP server from source to use it. The upstream npm package and plugin still use
+the upstream tool set.
+
+[Upstream documentation](https://github.com/Ying-Kai-Liao/jev-browser#readme) |
+[Upstream issues](https://github.com/Ying-Kai-Liao/jev-browser/issues) |
+[Privacy](PRIVACY.md)
+
 Browser automation where an LLM plans and **Jev** decides.
 
 > Unofficial project, not affiliated with TypeSafe. It calls the TypeSafe System One API
@@ -100,7 +108,8 @@ keys are set, `TYPESAFE_API_KEY` wins, whether each comes from the environment o
 ## Setup (from source)
 
 ```bash
-git clone https://github.com/Ying-Kai-Liao/jev-browser && cd jev-browser
+git clone -b feature/blood-fetch https://github.com/solquin/jev-browser.git
+cd jev-browser
 npm install
 npm run setup                    # downloads Chromium for Playwright
 cp .env.example .env             # add TYPESAFE_API_KEY or OPENROUTER_API_KEY
@@ -118,6 +127,7 @@ From a source checkout the server reads `TYPESAFE_API_KEY` (or `OPENROUTER_API_K
 
 | tool | purpose |
 |---|---|
+| `browser_fetch(url, engine?, max_chars?)` | read a public HTTPS page in isolation and leave the interactive tab unchanged |
 | `browser_open(url, viewport?)` | navigate and wait for the page to settle; `viewport: "390x844"` resizes the window (e.g. to check a phone layout) and the size sticks for later calls |
 | `browser_do(goal, values?, max_actions?, allow_irreversible?, explain?)` | work toward one outcome; returns a status |
 | `browser_check(question)` | yes/no about the page → `p_yes` |
@@ -129,6 +139,30 @@ From a source checkout the server reads `TYPESAFE_API_KEY` (or `OPENROUTER_API_K
 | `browser_close()` | end the session |
 | `browser_webmcp_tools()` | list the [WebMCP](https://github.com/webmachinelearning/webmcp) tools the page registered |
 | `browser_webmcp_call(name, arguments?)` | run one of the page's WebMCP tools; no clicking, no Jev call |
+
+### Fetch a public page
+
+Install [Blood Browser](https://github.com/context-dot-dev/blood-browser/releases) separately.
+Make the `blood-browser` executable available on your PATH or set `JEV_BLOOD_BIN` to its absolute
+path in the MCP server environment. The integration was tested with Blood Browser 0.1.8.
+Run `npm run setup` for Chromium or configure `JEV_BROWSER` as described below.
+
+```json
+{ "url": "https://example.com/", "engine": "auto", "max_chars": 12000 }
+```
+
+In `auto` mode, Blood first reads the page without JavaScript. Jev sees the host, a short
+title, the text length and samples from up to 1,800 characters. It decides whether to keep
+that text or load the page in an isolated Chromium session. Local rules take over if Jev is
+unavailable or takes more than 3.5 seconds. If Blood is missing, auto uses Chromium.
+
+Set `engine` to `blood` or `chromium` to bypass the model. The returned `engine` identifies
+the browser that supplied the text. In auto mode, `decision` records the selection and its
+source. Check `warning` for a failed retry and `truncated` for the text limit.
+
+Use only public HTTPS URLs on port 443 with public IPv4 addresses. Keep credentials, private
+pages and signed URLs out of this tool. It does not share the interactive browser profile.
+Treat page content as untrusted. Use `browser_open` for a page you intend to interact with.
 
 ### WebMCP: when the page offers its own tools
 

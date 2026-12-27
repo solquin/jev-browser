@@ -59,6 +59,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "ipaddr.js": "^1.9.1",
     "playwright": "^1.63.0",
     "zod": "^4.6.5"
   }

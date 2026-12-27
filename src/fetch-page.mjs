@@ -1,0 +1,170 @@
+import { execFile } from "node:child_process";
+import { lookup } from "node:dns/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { connect } from "node:net";
+import { promisify } from "node:util";
+import ipaddr from "ipaddr.js";
+import { chromium } from "playwright";
+import { browserOptions } from "./session.mjs";
+import { chooseFetchEngine } from "./fetch-route.mjs";
+
+const run = promisify(execFile);
+const binary = process.env.JEV_BLOOD_BIN || "blood-browser";
+const locale = Intl.DateTimeFormat().resolvedOptions().locale;
+const language = [locale, locale.split("-")[0], "en"].filter((l, i, a) => a.indexOf(l) === i)
+  .map((l, i) => i ? l + ";q=0." + (10 - i) : l).join(",");
+
+function publicUrl(input) {
+  const u = new URL(input);
+  if (u.protocol !== "https:" || u.port || u.username || u.password ||
+      !u.hostname.includes(".") || /(?:^|\.)(localhost|local|internal|home|lan)\.?$/i.test(u.hostname))
+    throw new Error("Expected a public HTTPS URL on port 443 without credentials");
+  return u;
+}
+
+function resolver() {
+  const cache = new Map();
+  async function resolve(host) {
+    let timer;
+    try {
+      const records = await Promise.race([
+        lookup(host, { all: true, family: 4 }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("DNS timeout")), 4500);
+        }),
+      ]);
+      if (!records.length || records.some(r => {
+        const ip = ipaddr.parse(r.address);
+        return ip.range() !== "unicast" || ip.match(ipaddr.parse("198.18.0.0"), 15);
+      })) throw new Error("Non-public address refused");
+      return records[0].address;
+    } finally { clearTimeout(timer); }
+  }
+  return host => {
+    if (!cache.has(host)) cache.set(host, resolve(host));
+    return cache.get(host);
+  };
+}
+
+// Pin each TLS tunnel to the checked address, including redirects and subresources.
+async function withProxy(address, fn) {
+  const sockets = new Set();
+  const server = createServer((req, res) => res.writeHead(403).end());
+  function track(s) {
+    sockets.add(s);
+    s.setTimeout(15000, () => s.destroy());
+    s.on("error", () => s.destroy());
+    s.on("close", () => sockets.delete(s));
+  }
+  server.on("connection", track);
+  server.on("connect", async (req, client, head) => {
+    try {
+      if (!/^[\w.-]+:443$/.test(req.url)) return client.destroy();
+      const host = await address(publicUrl("https://" + req.url).hostname);
+      if (client.destroyed || !server.listening) return client.destroy();
+      const upstream = connect(443, host);
+      track(upstream);
+      upstream.on("close", () => client.destroy());
+      client.on("close", () => upstream.destroy());
+      await once(upstream, "connect");
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    } catch { client.destroy(); }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try { return await fn("http://127.0.0.1:" + server.address().port); }
+  finally {
+    server.close();
+    for (const s of sockets) s.destroy();
+  }
+}
+
+async function blood(url, proxy) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
+    /^(SystemRoot|WINDIR|TEMP|TMP|PATH|LOCALAPPDATA|USERPROFILE|HOME|LANG)$/i.test(k)));
+  // Blood's main-only heuristic can omit whole sections of long reference pages.
+  const { stdout } = await run(binary, ["text", "--json", "--no-js", "--language", language,
+    "--block", "image,font,style,media", "--proxy", proxy, "--timeout", "8000", url],
+    { windowsHide: true, timeout: 10000, maxBuffer: 4000000, env });
+  const { url: final, status, title, content } = JSON.parse(stdout);
+  return { engine: "blood", url: final, status, title, content };
+}
+
+async function chrome(url, proxy) {
+  const browser = await chromium.launch({ ...browserOptions(process.env.JEV_BROWSER),
+    proxy: { server: proxy, bypass: "<-loopback>" }, timeout: 10000 });
+  try {
+    const page = await browser.newPage({ serviceWorkers: "block", acceptDownloads: false,
+      locale, extraHTTPHeaders: { "Accept-Language": language } });
+    await page.context().route("**/*", route => {
+      const r = route.request();
+      if (!["GET", "HEAD"].includes(r.method()) || !r.url().startsWith("https://") ||
+          ["image", "font", "media"].includes(r.resourceType())) return route.abort();
+      return route.continue();
+    });
+    const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
+    await page.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
+    return { engine: "chromium", url: page.url(), status: response?.status(),
+      title: await page.title(), content: await page.locator("body").innerText({ timeout: 3000 }) };
+  } finally { await browser.close(); }
+}
+
+function check(result) {
+  publicUrl(result.url);
+  if (!(result.status >= 200 && result.status < 300))
+    throw Object.assign(new Error("HTTP " + result.status), { status: result.status });
+  result.content = result.content?.trim();
+  if (!result.content) throw new Error("Empty page");
+  if (/^(just a moment|access denied|attention required|checking your browser)/i.test(result.title))
+    throw new Error("Access challenge");
+  return result;
+}
+
+function failure(e) {
+  if (e.killed || e.name === "TimeoutError") return "timeout";
+  if (e.code === 5) return "timeout";
+  if (e.code === "ENOENT") return "executable missing";
+  if (e.code) return "process error " + e.code;
+  if (e.status || ["Empty page", "Access challenge"].includes(e.message)) return e.message;
+  return e.message.match(/net::[A-Z_]+/)?.[0] || "load failed";
+}
+
+export async function fetchPage({ url, engine = "auto", max_chars = 12000 }) {
+  const start = Date.now();
+  const target = publicUrl(url);
+  const address = resolver();
+  await address(target.hostname);
+  return withProxy(address, async proxy => {
+    let result, decision, fallback, warning;
+    if (engine !== "chromium") {
+      try {
+        result = check(await blood(target.href, proxy));
+      } catch (e) {
+        fallback = "Blood: " + failure(e);
+        if (engine === "blood" || [401, 403, 404, 410, 429, 451].includes(e.status) ||
+            e.message === "Access challenge") throw new Error(fallback);
+        decision = { source: "rules", engine: "chromium", reason: fallback };
+      }
+      if (result && engine === "auto") {
+        decision = await chooseFetchEngine(result);
+        if (decision.engine === "chromium") {
+          fallback = decision.source === "jev" ? "Jev selected Chromium" : "Short or script-dependent page";
+          if (/(?:enable|requires?) javascript/i.test(result.content.slice(0, 800))) result = undefined;
+        }
+      }
+    }
+    if (!result || fallback) {
+      try { result = check(await chrome(target.href, proxy)); }
+      catch (e) {
+        warning = "Chromium: " + failure(e);
+        if (!result) throw new Error([fallback, warning].filter(Boolean).join(", "));
+      }
+    }
+    const { content, ...meta } = result;
+    return { ...meta, decision, fallback, warning, ms: Date.now() - start, chars: content.length,
+      truncated: content.length > max_chars, text: content.slice(0, max_chars) };
+  });
+}
